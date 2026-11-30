@@ -435,15 +435,16 @@ let state = {
     variantes: { '5ml': { precioVenta: '' }, '10ml': { precioVenta: '' }, 'Frasco completo': { precioVenta: '' } }
   },
   modalVenta: null,
-  formVenta: { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '' },
+  formVenta: { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' },
   modalAbono: null,
-  formAbono: { monto: '' },
+  formAbono: { monto: '', metodoPago: 'efectivo' },
   scanner: null,
   modalVentasSemana: false,
   modalVentasMes: false,
   carrito: [], // venta al mismo cliente: [{ productoId, tamano, cantidad }] (solo en memoria)
   modalCarrito: false,
   clienteCarrito: '',
+  metodoPagoCarrito: 'efectivo',
   modalVentasHoy: false,
   modalVentasDia: null,
   modalCierreMes: false,
@@ -458,7 +459,7 @@ let state = {
   modalRetiro: false,
   formRetiro: { descripcion: '', monto: '', origen: 'recuperado', mes: '', fueraCaja: false },
   modalVentaPersonalizada: null, // productoId del perfume, o null si está cerrado
-  formVentaPersonalizada: { descripcion: '', monto: '' }
+  formVentaPersonalizada: { descripcion: '', monto: '', metodoPago: 'efectivo' }
 };
 
 let videoStreamActivo = null;
@@ -905,7 +906,7 @@ function calcularCapitalInsumos() {
 // La ganancia se calcula igual que las demás presentaciones: usando lo que
 // ya llevabas recuperado del costo de ese frasco.
 function abrirModalVentaPersonalizada(productoId) {
-  state.formVentaPersonalizada = { descripcion: '', monto: '' };
+  state.formVentaPersonalizada = { descripcion: '', monto: '', metodoPago: 'efectivo' };
   state.modalVentaPersonalizada = productoId;
   render();
 }
@@ -936,7 +937,8 @@ function registrarVentaPersonalizada() {
     comision,
     vendidoPor: state.rol,
     fecha: Date.now(),
-    mes: claveMes(new Date())
+    mes: claveMes(new Date()),
+    metodoPago: metodoNorm(state.formVentaPersonalizada.metodoPago)
   });
   guardarLocal();
   cerrarModalVentaPersonalizada();
@@ -1191,19 +1193,24 @@ function calcularCajaPorMes() {
   return calcularFlujoTiendaMensual().map(m => {
     const key = m.claveMes;
     const delMes = (ts) => claveMes(new Date(ts)) === key;
+    // Lo cobrado con tarjeta NO es efectivo: no entra a la caja, se lleva aparte.
+    const filasTarjeta = ventasEfectivas().filter(v => v.mes === key && !v.pendienteReal && metodoNorm(v.metodoPago) === 'tarjeta');
+    const cobradoTarjeta = redondear(filasTarjeta.reduce((a, v) => a + (v.total || 0), 0));
+    const gananciaTarjeta = redondear(filasTarjeta.reduce((a, v) => a + (v.ganancia || 0), 0));
+    const cobradoEfectivo = redondear(m.cobrado - cobradoTarjeta);
     const comprasPerfumes = redondear(retiros.filter(r => r.mes === key && r.origen === 'recuperado' && !r.fueraCaja).reduce((a, r) => a + r.monto, 0));
     const retirosGanancia = redondear(retiros.filter(r => r.mes === key && r.origen !== 'recuperado' && !r.fueraCaja).reduce((a, r) => a + r.monto, 0));
     const insumos = redondear(compras.filter(c => delMes(c.fecha) && !c.fueraCaja).reduce((a, c) => a + (c.monto || 0), 0));
     const gastos = calcularGastosMes(key).total;
     const comision = redondear(pagosCom.filter(c => delMes(c.fecha)).reduce((a, c) => a + (c.monto || 0), 0));
     const salidas = comprasPerfumes + retirosGanancia + insumos + gastos + comision;
-    const caja = redondear(m.cobrado - salidas);
+    const caja = redondear(cobradoEfectivo - salidas);
     // De lo que hay en caja, cuánto es ganancia tuya (ganancia real del mes menos
     // lo que sacaste de ella) y cuánto es dinero para reinvertir. Aproximado,
     // porque la ganancia se calcula venta por venta.
-    const gananciaEnCaja = redondear((m.ganancia || 0) - gastos - retirosGanancia);
+    const gananciaEnCaja = redondear((m.ganancia || 0) - gananciaTarjeta - gastos - retirosGanancia);
     return {
-      mes: m.mes, claveMes: key, cobrado: m.cobrado,
+      mes: m.mes, claveMes: key, cobrado: m.cobrado, cobradoEfectivo, cobradoTarjeta, gananciaTarjeta,
       comprasPerfumes, retirosGanancia, insumos, gastos, comision,
       caja, gananciaEnCaja, paraReinvertir: redondear(caja - gananciaEnCaja),
       hayMovimiento: m.cobrado > 0 || salidas > 0
@@ -1220,10 +1227,18 @@ function renderSeparacionCaja(m) {
     <div class="cliente-notas" style="white-space:normal; margin-top:4px">Aproximado: la ganancia se calcula venta por venta.</div>
   </div>`;
 }
+// Lo cobrado con tarjeta, aparte: no cuenta en la caja de efectivo.
+function renderTarjetaCaja(m) {
+  if (!(m.cobradoTarjeta > 0)) return '';
+  return `<div style="margin-top:10px; padding:10px 12px; border-radius:12px; background:rgba(139,92,246,0.08); border:1px solid rgba(139,92,246,0.25)">
+    <div style="display:flex; justify-content:space-between; gap:12px; font-size:13px; color:#cbd5e1"><span style="font-weight:700; color:#a78bfa">Cobrado con tarjeta</span><span class="mono" style="color:#a78bfa; white-space:nowrap">${fmt(m.cobradoTarjeta)}</span></div>
+    <div class="cliente-notas" style="white-space:normal; margin-top:4px">Va aparte: no está en la caja de efectivo.</div>
+  </div>`;
+}
 function renderLineasCaja(m, mostrarCeros) {
   const fila = (txt, val, color) => `<div style="display:flex; justify-content:space-between; gap:12px; padding:3px 0; font-size:13px; color:#94a3b8"><span>${txt}</span><span class="mono" style="color:${color}; white-space:nowrap">${val}</span></div>`;
   const salida = (txt, val) => (mostrarCeros || val > 0) ? fila(txt, '-' + fmt(val), '#f87171') : '';
-  return fila('Cobrado', '+' + fmt(m.cobrado), '#10b981')
+  return fila('Cobrado en efectivo', '+' + fmt(m.cobradoEfectivo), '#10b981')
     + salida('Compra de perfumes (retiros de lo recuperado)', m.comprasPerfumes)
     + salida('Retiros de mi ganancia', m.retirosGanancia)
     + salida('Compras de insumos', m.insumos)
@@ -1367,6 +1382,73 @@ function obtenerInfoVenta(p, tamano) {
   return { precioCosto: p.precioCosto, precioVenta: p.precioVenta, stock: p.stock };
 }
 // ============== FRASCO COMPLETO: PAGO COMPLETO O POR PAGOS ==============
+// Método de pago: 'efectivo' (lo normal) o 'tarjeta'. Las ventas y abonos
+// viejos no lo traen y cuentan como efectivo. Solo se etiqueta: no cambia
+// ningún total.
+function metodoNorm(m) { return m === 'tarjeta' ? 'tarjeta' : 'efectivo'; }
+function selectorMetodoPago(actual, accion) {
+  const a = metodoNorm(actual);
+  return `<div style="display:flex; gap:8px">
+      <button type="button" class="guardar-btn" style="margin:0; flex:1; ${a === 'efectivo' ? '' : 'opacity:0.4'}" data-action="${accion}" data-m="efectivo">Efectivo</button>
+      <button type="button" class="guardar-btn" style="margin:0; flex:1; ${a === 'tarjeta' ? '' : 'opacity:0.4'}" data-action="${accion}" data-m="tarjeta">Tarjeta</button>
+    </div>`;
+}
+function setMetodoPagoVenta(m) { state.formVenta.metodoPago = metodoNorm(m); render(); }
+function setMetodoPagoCarrito(m) { state.metodoPagoCarrito = metodoNorm(m); render(); }
+function setMetodoPagoPers(m) { state.formVentaPersonalizada.metodoPago = metodoNorm(m); render(); }
+function setMetodoPagoAbono(m) { state.formAbono.metodoPago = metodoNorm(m); render(); }
+// Corrige el método de pago de una venta o de un abono ya registrado.
+// id = id de la venta, o "idVenta#idAbono" para un abono. Solo el Admin.
+function cambiarMetodoPago(id) {
+  if (state.rol !== 'admin') return;
+  const [vid, aid] = String(id).split('#');
+  const v = state.ventas.find(x => x.id === vid);
+  if (!v) return;
+  const objetivo = aid ? (v.abonos || []).find(a => a.id === aid) : v;
+  if (!objetivo) return;
+  const nuevo = metodoNorm(objetivo.metodoPago) === 'tarjeta' ? 'efectivo' : 'tarjeta';
+  if (!confirm('¿Cambiar el pago a ' + (nuevo === 'tarjeta' ? 'TARJETA' : 'EFECTIVO') + '?')) return;
+  objetivo.metodoPago = nuevo;
+  guardarLocal();
+  render();
+}
+// Suma lo cobrado por método de pago de una lista de renglones de venta.
+function desgloseMetodo(filas) {
+  let ef = 0, ta = 0;
+  (filas || []).forEach(v => {
+    if (v.pendienteReal) return;
+    if (metodoNorm(v.metodoPago) === 'tarjeta') ta += (v.total || 0); else ef += (v.total || 0);
+  });
+  return { efectivo: Math.round(ef * 100) / 100, tarjeta: Math.round(ta * 100) / 100 };
+}
+// Recuadro con el cobrado separado en efectivo y tarjeta.
+function renderDesgloseMetodo(filas) {
+  const d = desgloseMetodo(filas);
+  return `<div style="display:flex; gap:8px; margin:8px 0 12px">
+    <div style="flex:1; padding:8px 10px; border-radius:10px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25)">
+      <div style="font-size:11px; font-weight:700; color:#10b981">Efectivo</div>
+      <div class="mono" style="font-size:15px; color:#f1f5f9">${fmt(d.efectivo)}</div>
+    </div>
+    <div style="flex:1; padding:8px 10px; border-radius:10px; background:rgba(139,92,246,0.08); border:1px solid rgba(139,92,246,0.25)">
+      <div style="font-size:11px; font-weight:700; color:#a78bfa">Tarjeta</div>
+      <div class="mono" style="font-size:15px; color:#f1f5f9">${fmt(d.tarjeta)}</div>
+    </div>
+  </div>`;
+}
+function textoDesgloseMetodo(filas) {
+  const d = desgloseMetodo(filas);
+  return `<span style="color:#10b981">Efec. ${fmt(d.efectivo)}</span> · <span style="color:#a78bfa">Tarj. ${fmt(d.tarjeta)}</span>`;
+}
+// Renglones de ventas de perfumes de un mes (para resumen y cierre).
+function filasPerfumesMes(mesK) {
+  const ids = new Set(state.productos.filter(p => p.categoria === 'perfumes').map(p => p.id));
+  return ventasEfectivas().filter(v => v.mes === mesK && ids.has(v.productoId));
+}
+function badgeMetodo(m) {
+  return metodoNorm(m) === 'tarjeta'
+    ? '<span style="display:inline-block; padding:1px 8px; border-radius:999px; background:rgba(139,92,246,0.18); color:#a78bfa; font-size:11px; font-weight:700">Tarjeta</span>'
+    : '';
+}
 function setModoPagoVenta(modo) {
   state.formVenta.modoPago = modo;
   render();
@@ -1399,7 +1481,7 @@ function ventasEfectivas() {
         ...v, id: v.id + '#' + a.id, ventaId: v.id, esAbono: true, aPagos: false, abonos: undefined,
         cantidad: 0, total: a.monto, ganancia: r2((v.ganancia || 0) * prop),
         insumos: r2((v.insumos || 0) * prop), comision: r2((v.comision || 0) * prop),
-        fecha: a.fecha, mes: claveMes(new Date(a.fecha))
+        fecha: a.fecha, mes: claveMes(new Date(a.fecha)), metodoPago: metodoNorm(a.metodoPago)
       });
     });
   });
@@ -1410,7 +1492,7 @@ function saldoVenta(v) { return v.aPagos ? Math.max(0, Math.round((v.total - tot
 function ventasPorCobrar() { return state.ventas.filter(v => v.aPagos && saldoVenta(v) > 0).sort((a, b) => a.fecha - b.fecha); }
 function abrirModalAbono(ventaId) {
   state.modalAbono = ventaId;
-  state.formAbono = { monto: '' };
+  state.formAbono = { monto: '', metodoPago: 'efectivo' };
   render();
 }
 function cerrarModalAbono() { state.modalAbono = null; render(); }
@@ -1423,7 +1505,7 @@ function registrarAbono() {
   if (monto <= 0) return;
   if (monto > saldo) { alert('El abono no puede ser mayor al saldo pendiente (' + fmt(saldo) + ').'); return; }
   if (!Array.isArray(v.abonos)) v.abonos = [];
-  v.abonos.push({ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto, fecha: Date.now(), por: state.rol });
+  v.abonos.push({ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.formAbono.metodoPago) });
   guardarLocal();
   cerrarModalAbono();
 }
@@ -1449,9 +1531,13 @@ function renderModalAbono() {
         <div class="campo-label"><label>Monto del abono ($) <span class="required">*</span></label></div>
         <input class="input" type="number" inputmode="decimal" value="${esc(state.formAbono.monto)}" placeholder="0.00" oninput="actualizarFormAbono(this.value)" />
       </div>
+      <div class="campo">
+        <div class="campo-label"><label>Método de pago</label></div>
+        ${selectorMetodoPago(state.formAbono.metodoPago, 'setMetodoPagoAbono')}
+      </div>
       <button class="guardar-btn" data-action="registrarAbono">✓ Registrar abono</button>
       ${abonos.length ? `<div style="margin-top:14px; font-size:12px; color:#94a3b8">
-        ${abonos.map(a => `<div style="display:flex; justify-content:space-between; padding:4px 0; border-top:1px solid rgba(148,163,184,0.12)"><span>${new Date(a.fecha).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' })} · ${new Date(a.fecha).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</span><span class="mono">${fmt(a.monto)}</span></div>`).join('')}
+        ${abonos.map(a => `<div style="display:flex; justify-content:space-between; padding:4px 0; border-top:1px solid rgba(148,163,184,0.12)"><span>${new Date(a.fecha).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' })} · ${new Date(a.fecha).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}</span><span class="mono">${fmt(a.monto)}${state.rol === 'admin' ? ` <span data-action="cambiarMetodoPago" data-vid="${v.id}#${a.id}" style="cursor:pointer; margin-left:6px; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:700; ${metodoNorm(a.metodoPago) === 'tarjeta' ? 'background:rgba(139,92,246,0.18); color:#a78bfa' : 'background:rgba(148,163,184,0.15); color:#94a3b8'}">${metodoNorm(a.metodoPago) === 'tarjeta' ? 'Tarjeta' : 'Efectivo'} ⇄</span>` : ' ' + badgeMetodo(a.metodoPago)}</span></div>`).join('')}
       </div>` : ''}
     </div>
   </div>`;
@@ -1534,12 +1620,12 @@ function renderPorCobrar() {
 
 function abrirModalVenta(productoId, tamano) {
   state.modalVenta = { productoId, tamano: tamano || null };
-  state.formVenta = { cantidad: '1', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '' };
+  state.formVenta = { cantidad: '1', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
   render();
 }
 function cerrarModalVenta() {
   state.modalVenta = null;
-  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '' };
+  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
   render();
 }
 function actualizarFormVenta(valor) {
@@ -1610,7 +1696,7 @@ function agregarAlCarrito(productoId, tamano) {
     if (linea) linea.cantidad += cant; else state.carrito.push({ productoId, tamano: tamano || null, cantidad: cant });
   }
   state.modalVenta = null;
-  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '' };
+  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
   render();
 }
 function calcularCarrito() {
@@ -1697,13 +1783,14 @@ function cobrarCarrito() {
       total, ganancia, insumos, comision,
       vendidoPor: state.rol,
       fecha: Date.now(),
-      mes: claveMes(new Date())
+      mes: claveMes(new Date()),
+      metodoPago: metodoNorm(state.metodoPagoCarrito)
     };
     if (it.aPagos) {
       venta.aPagos = true;
       venta.cliente = it.cliente || cliente;
       if (it.whatsapp) venta.whatsapp = it.whatsapp;
-      venta.abonos = (it.anticipo || 0) > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: it.anticipo, fecha: Date.now(), por: state.rol }] : [];
+      venta.abonos = (it.anticipo || 0) > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: it.anticipo, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.metodoPagoCarrito) }] : [];
     } else if (cliente) {
       venta.cliente = cliente;
     }
@@ -1719,6 +1806,7 @@ function cobrarCarrito() {
   });
   state.carrito = [];
   state.clienteCarrito = '';
+  state.metodoPagoCarrito = 'efectivo';
   state.modalCarrito = false;
   guardarLocal();
   render();
@@ -1761,6 +1849,10 @@ function renderModalCarrito() {
       <div class="campo" style="margin-top:12px">
         <div class="campo-label"><label>Cliente</label><span class="hint">Opcional</span></div>
         <input class="input" type="text" value="${esc(state.clienteCarrito)}" placeholder="Nombre de quien compra" oninput="state.clienteCarrito = this.value" />
+      </div>
+      <div class="campo">
+        <div class="campo-label"><label>Método de pago</label></div>
+        ${selectorMetodoPago(state.metodoPagoCarrito, 'setMetodoPagoCarrito')}
       </div>
       ${c.saldoPendiente > 0 ? `<div class="precio-real-row" style="margin-bottom:8px">
         <span class="label">Saldo pendiente (por pagos)</span>
@@ -1809,7 +1901,8 @@ function registrarVenta(productoId, tamano) {
     comision, // lo que le toca al vendedor por esta venta (0 si vendió el Admin)
     vendidoPor: state.rol,
     fecha: Date.now(),
-    mes: claveMes(new Date())
+    mes: claveMes(new Date()),
+    metodoPago: metodoNorm(state.formVenta.metodoPago)
   };
   // Frasco completo "por pagos": se guarda quién lo debe y los abonos que
   // lleva (el anticipo cuenta como el primer abono).
@@ -1825,7 +1918,7 @@ function registrarVenta(productoId, tamano) {
     venta.aPagos = true;
     venta.cliente = (state.formVenta.cliente || '').trim();
     if (wa) venta.whatsapp = wa;
-    venta.abonos = anticipo > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: anticipo, fecha: Date.now(), por: state.rol }] : [];
+    venta.abonos = anticipo > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: anticipo, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.formVenta.metodoPago) }] : [];
   }
   state.ventas.push(venta);
   // Si hay límite de stock, se descuenta del lugar correcto: el producto
@@ -3687,10 +3780,12 @@ function renderVentaRow(v) {
     ? `<div class="monto mono" style="color:#64748b">${fmt(real ? real.total : 0)}</div><div style="font-size:11px; color:#64748b; margin-top:2px">a pagos</div>`
     : `<div class="monto mono" style="color:#06b6d4">${fmt(v.total)}</div>${esAdmin ? `<div style="font-size:11px; color:#10b981; margin-top:2px">+${fmt(v.ganancia)}</div>` : ''}`;
   const piezasTxt = v.esAbono ? '' : `${v.cantidad} pza(s) · `;
+  const badgePago = v.pendienteReal ? '' : badgeMetodo(v.metodoPago);
   return `
     <div class="cliente" style="margin-bottom:8px">
       <div class="cliente-info">
         <div class="nombre">${nombre}</div>
+        ${badgePago ? `<div style="margin-bottom:3px">${badgePago}</div>` : ''}
         <div class="cliente-notas">${piezasTxt}${fechaStr} · ${horaStr}${esAdmin && v.vendidoPor ? ` · ${v.vendidoPor === 'vendedor' ? '<span style="color:#ec4899">Vendedor</span>' : 'Tú'}` : ''}</div>
         ${notaPagos}
       </div>
@@ -3699,6 +3794,7 @@ function renderVentaRow(v) {
       </div>
       ${esAdmin && real && real.tamano === 'Frasco completo' && !v.esAbono ? `<button class="icon-btn" style="margin-left:6px; flex-shrink:0" data-action="editarClienteVenta" data-vid="${real.id}" title="Editar cliente">✎</button>` : ''}
       ${!v.esAbono && aPagos && saldo > 0 ? `<button class="icon-btn" style="background:rgba(16,185,129,0.12); color:#10b981; margin-left:6px; flex-shrink:0" data-action="abrirModalAbono" data-vid="${real.id}" title="Registrar abono">💵</button>` : ''}
+      ${esAdmin && !v.pendienteReal ? `<button class="icon-btn" style="margin-left:6px; flex-shrink:0" data-action="cambiarMetodoPago" data-vid="${v.id}" title="Cambiar método de pago (efectivo / tarjeta)">⇄</button>` : ''}
       ${esAdmin && !v.esAbono ? `<button class="icon-btn delete" data-action="eliminarVenta" data-vid="${v.id}" style="margin-left:6px; flex-shrink:0">🗑</button>` : ''}
     </div>
   `;
@@ -3823,6 +3919,10 @@ function renderModalVentaPersonalizada() {
       <div class="campo">
         <div class="campo-label"><label>¿Cuánto cobraste en total? ($)</label></div>
         <input class="input" type="number" inputmode="decimal" value="${esc(f.monto)}" placeholder="0.00" oninput="actualizarFormVentaPersonalizada('monto', this.value)" />
+      </div>
+      <div class="campo">
+        <div class="campo-label"><label>Método de pago</label></div>
+        ${selectorMetodoPago(f.metodoPago, 'setMetodoPagoPers')}
       </div>
       <button class="guardar-btn" onclick="registrarVentaPersonalizada()">✓ Registrar venta</button>
     </div>
@@ -3984,6 +4084,10 @@ function renderModalVenta() {
         <span class="monto mono" id="venta-saldo" style="color:#f59e0b">${fmt(Math.max(0, totalEstim - (parseFloat(state.formVenta.anticipo) || 0)))}</span>
       </div>` : ''}` : ''}
 
+      <div class="campo">
+        <div class="campo-label"><label>Método de pago</label></div>
+        ${selectorMetodoPago(state.formVenta.metodoPago, 'setMetodoPagoVenta')}
+      </div>
       <div class="precio-real-row" style="margin-bottom:${state.rol === 'admin' ? '12px' : '16px'}">
         <span class="label">Total a cobrar</span>
         <span class="monto mono" id="venta-total">${fmt(totalEstim)}</span>
@@ -4017,6 +4121,7 @@ function renderModalVentasSemana() {
         <button class="close-btn" data-action="cerrarModalVentasSemana">✕</button>
       </div>
       <div class="modal-subtitle" style="color:#a855f7">${totalPiezas} pza(s) · ${fmt(totalVendido)} en total</div>
+      ${renderDesgloseMetodo(ventas)}
       ${ventas.length === 0 ? '<div class="vacio">Aún no hay ventas esta semana</div>' :
         ventas.map(v => renderVentaRow(v)).join('')
       }
@@ -4038,6 +4143,7 @@ function renderModalVentasMes() {
         <button class="close-btn" data-action="cerrarModalVentasMes">✕</button>
       </div>
       <div class="modal-subtitle" style="color:#06b6d4">${totPiezas} pza(s) · ${fmt(totVendido)} vendido · +${fmt(totGanancia)} ganancia</div>
+      ${renderDesgloseMetodo(semanas.flatMap(w => w.ventas))}
       ${semanas.slice().reverse().map(w => {
         const abierto = !!state.expandido['vm_' + w.n];
         return `
@@ -4050,6 +4156,7 @@ function renderModalVentasMes() {
           <div style="text-align:right">
             <div class="mono" style="font-size:15px; color:#06b6d4">${fmt(w.vendido)}</div>
             <div class="cliente-notas">+${fmt(w.ganancia)}</div>
+            <div class="cliente-notas" style="margin-top:2px">${textoDesgloseMetodo(w.ventas)}</div>
           </div>
         </div>
         <div id="vm-body-${w.n}" style="display:${abierto ? 'block' : 'none'}; padding-bottom:8px">
@@ -4073,6 +4180,7 @@ function renderModalVentasHoy() {
         <button class="close-btn" data-action="cerrarModalVentasHoy">✕</button>
       </div>
       <div class="modal-subtitle" style="color:#06b6d4">${totalPiezas} pza(s) · ${fmt(totalVendido)} en total</div>
+      ${renderDesgloseMetodo(ventas)}
       ${ventas.length === 0 ? '<div class="vacio">Aún no hay ventas hoy</div>' :
         ventas.map(v => renderVentaRow(v)).join('')
       }
@@ -4097,6 +4205,7 @@ function renderModalVentasDia() {
         <button class="close-btn" data-action="cerrarModalVentasDia">✕</button>
       </div>
       <div class="modal-subtitle" style="color:${color}">${totalPiezas} pza(s) · ${fmt(totalVendido)} cobrado · +${fmt(totalGanancia)} ganancia</div>
+      ${renderDesgloseMetodo(ventas)}
       ${ventas.length === 0 ? '<div class="vacio">No hay ventas registradas ese día</div>' :
         ventas.map(v => renderVentaRow(v)).join('')
       }
@@ -4123,6 +4232,7 @@ function renderModalCierreMes() {
         <div class="resumen-value">${r.mesCerrado.piezas} pza(s)</div>
         <div class="resumen-sub">${fmt(r.mesCerrado.vendido)} cobrado</div>
       </div>
+      ${renderDesgloseMetodo(filasPerfumesMes(obtenerClaveMesHace(1)))}
       ${esMejorMes ? `
       <div class="resumen-card destacado" style="margin-bottom:14px; background: linear-gradient(135deg, rgba(251,191,36,0.15), rgba(251,191,36,0.03)); border-color: rgba(251,191,36,0.3)">
         <div class="resumen-label" style="color:#fbbf24">🏆 ¡Nuevo récord!</div>
@@ -4207,6 +4317,7 @@ function renderModalResumenMes() {
           <div class="resumen-value" style="color:#10b981">${fmt(flujo.ganancia)}</div>
         </div>
       </div>
+      ${renderDesgloseMetodo(filasPerfumesMes(mesK))}
       <div class="modal-subtitle" style="color:#a855f7">Por perfume</div>
       ${ranking.length === 0 ? `<div class="vacio">${esMesActual ? 'Aún no hay ventas de perfumes este mes' : 'No hubo ventas de perfumes ese mes'}</div>` :
         ranking.map(r => `
@@ -4732,7 +4843,7 @@ function renderDashboardBase() {
       return `
     <div class="dashboard-card">
       <div class="dashboard-title"><span style="color:#fbbf24">🧾</span> Caja del mes</div>
-      <p style="font-size:12px; color:#94a3b8; margin-bottom:12px">Lo que debería haber en caja: lo cobrado menos todo lo que registraste que salió. Si no cuadra con tu dinero real, falta registrar algo (gasto, insumo o retiro).</p>
+      <p style="font-size:12px; color:#94a3b8; margin-bottom:12px">Lo que debería haber en caja de efectivo: lo cobrado en efectivo (lo de tarjeta va aparte) menos todo lo que registraste que salió. Si no cuadra con tu dinero real, falta registrar algo (gasto, insumo o retiro).</p>
       <div class="resumen" style="padding:0">
         <div class="resumen-card destacado">
           <div class="resumen-label" style="color:#fbbf24">Este mes</div>
@@ -4745,6 +4856,7 @@ function renderDashboardBase() {
       </div>
       <div style="margin-top:12px">${renderLineasCaja(cajaActual, true)}</div>
       ${renderSeparacionCaja(cajaActual)}
+      ${renderTarjetaCaja(cajaActual)}
       ${cajaPrevios.length ? `
       <div style="margin-top:14px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.1)">
         <div style="font-size:13px; font-weight:700; color:#94a3b8; margin:6px 0">Meses anteriores</div>
@@ -4755,7 +4867,7 @@ function renderDashboardBase() {
           <div data-action="toggleExp" data-key="caja_${m.claveMes}" style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; font-size:14px; cursor:pointer; color:#f1f5f9">
             <span>${abierto ? '▼' : '▶'} ${esc(m.mes)}</span><span class="mono" style="color:${colorCaja(m.caja)}">${fmt(m.caja)}</span>
           </div>
-          ${abierto ? `<div style="padding:0 0 10px 18px">${renderLineasCaja(m, false)}${renderSeparacionCaja(m)}</div>` : ''}
+          ${abierto ? `<div style="padding:0 0 10px 18px">${renderLineasCaja(m, false)}${renderSeparacionCaja(m)}${renderTarjetaCaja(m)}</div>` : ''}
         </div>`;
         }).join('')}
       </div>` : ''}
@@ -5420,6 +5532,14 @@ function handleClick(e) {
     case 'cobrarCarrito': cobrarCarrito(); break;
     case 'vaciarCarrito': vaciarCarrito(); break;
     case 'setModoPagoVenta': setModoPagoVenta(d.modo); break;
+    case 'setMetodoPagoVenta': setMetodoPagoVenta(d.m); break;
+    case 'setMetodoPagoCarrito': setMetodoPagoCarrito(d.m); break;
+    case 'setMetodoPagoAbono': setMetodoPagoAbono(d.m); break;
+    case 'setMetodoPagoPers': setMetodoPagoPers(d.m); break;
+    case 'cambiarMetodoPago':
+      e.stopPropagation();
+      cambiarMetodoPago(d.vid);
+      break;
     case 'abrirModalAbono':
       e.stopPropagation();
       abrirModalAbono(d.vid);
