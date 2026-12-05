@@ -808,7 +808,13 @@ function calcularVentaPerfume(p, tamano, cantidad) {
   // La comisión del vendedor sale de la venta (la absorbes tú, no el cliente).
   const comision = calcularComision(tamano, total, cantidad, false);
   const { ingresoAcumulado } = calcularCicloPerfume(p);
-  const costoRestante = Math.max(0, (p.precioCosto || 0) - ingresoAcumulado);
+  // Frasco completo con inventario (stock): cada frasco cuesta el costo
+  // completo, así que se descuenta por pieza sin importar lo recuperado antes.
+  // En lo demás (decants), el costo se recupera una sola vez por frasco.
+  const costoPorPieza = tamano === 'Frasco completo' && v.stock != null;
+  const costoRestante = costoPorPieza
+    ? (p.precioCosto || 0) * cantidad
+    : Math.max(0, (p.precioCosto || 0) - ingresoAcumulado);
   const ganancia = Math.round(Math.max(0, total - insumos - comision - costoRestante) * 100) / 100;
   return { precioVenta: v.precioVenta, total, ganancia, insumos, comision };
 }
