@@ -3056,7 +3056,7 @@ function render() {
   if (state.rol === 'vendedor') {
     state.vista = 'tienda'; // el Vendedor ya no ve Cobros (membresías/pagos de Internet), solo la Tienda
     const vista = renderTienda();
-    app.innerHTML = renderHeader() + vista + renderNavRecepcion() + renderModal() + renderModalVenta() + renderModalAbono() + renderModalScanner() + renderModalVentasSemana() + renderModalVentasMes() + renderModalVentasHoy() + renderModalVentaPersonalizada();
+    app.innerHTML = renderHeader() + vista + renderNavRecepcion() + renderCarritoBarra() + renderModal() + renderModalVenta() + renderModalCarrito() + renderModalAbono() + renderModalScanner() + renderModalVentasSemana() + renderModalVentasMes() + renderModalVentasHoy() + renderModalVentaPersonalizada();
     bindEvents();
     return;
   }
