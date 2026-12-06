@@ -9,13 +9,13 @@
 <meta name="theme-color" content="#10b981">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="J.D Ventas">
+<meta name="apple-mobile-web-app-title" content="J.D Perfumes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
-<title>J.D Ventas</title>
+<title>J.D Perfumes</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 
@@ -2770,7 +2770,7 @@ async function exportarRespaldo() {
     if (navigator.canShare && navigator.share) {
       const file = new File([contenido], nombre, { type: 'application/json' });
       if (navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: 'Respaldo J.D Ventas' });
+        await navigator.share({ files: [file], title: 'Respaldo J.D Perfumes' });
         registrarRespaldoHecho();
         render();
         return;
@@ -2820,7 +2820,7 @@ function importarRespaldo(input) {
       render();
       alert('Respaldo restaurado correctamente.');
     } catch(err) {
-      alert('El archivo no es un respaldo válido de J.D Ventas.');
+      alert('El archivo no es un respaldo válido de J.D Perfumes.');
     }
   };
   reader.readAsText(file);
@@ -2984,8 +2984,8 @@ function actualizarCajaCambio() {
 function renderLogin() {
   return `
     <div class="fade-in" style="min-height:100vh; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:24px; gap:14px; background:#0a0e1a">
-      <div class="logo" style="width:64px; height:64px; font-size:28px; margin-bottom:8px">$</div>
-      <h1 style="font-size:22px; color:#f1f5f9">J.D Ventas</h1>
+      <img src="icon-512.png" alt="J.D Perfumes" style="width:96px; height:96px; border-radius:20px; margin-bottom:8px; object-fit:cover">
+      <h1 style="font-size:22px; color:#f1f5f9">J.D Perfumes</h1>
       <p style="color:#64748b; font-size:13px; margin-bottom:16px">¿Quién eres?</p>
       <button class="guardar-btn" style="width:85%; max-width:320px" data-action="intentarLogin" data-rol="admin">🔒 Soy Admin</button>
       <button class="tipo-btn" style="width:85%; max-width:320px; padding:14px" data-action="intentarLogin" data-rol="vendedor">🧾 Soy Vendedor</button>
@@ -3075,9 +3075,9 @@ function renderHeader() {
   return `
     <div class="header">
       <div class="header-top">
-        <div class="logo">$</div>
+        <img class="logo" src="icon-192.png" alt="J.D Perfumes" style="object-fit:cover; background:#000">
         <div style="flex:1">
-          <h1>J.D Ventas</h1>
+          <h1>J.D Perfumes</h1>
           <p>${subtitulos[state.vista] || ''}</p>
         </div>
         <span id="nube-status" style="font-size:18px; opacity:0.8"></span>
