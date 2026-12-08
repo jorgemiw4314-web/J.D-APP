@@ -435,7 +435,7 @@ let state = {
     variantes: { '5ml': { precioVenta: '' }, '10ml': { precioVenta: '' }, 'Frasco completo': { precioVenta: '' } }
   },
   modalVenta: null,
-  formVenta: { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' },
+  formVenta: { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', fechaPago: '', metodoPago: 'efectivo' },
   modalAbono: null,
   formAbono: { monto: '', metodoPago: 'efectivo' },
   scanner: null,
@@ -1559,6 +1559,63 @@ function normalizarWhatsApp(texto) {
 }
 // Corrige el nombre del cliente (y el WhatsApp si es venta a pagos) de una
 // venta de Frasco completo ya registrada. Solo el Admin.
+// ---- Fecha de pago de los clientes con adeudo ----
+// Se guarda como texto AAAA-MM-DD (día local, sin horas).
+function fechaPagoValida(txt) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((txt || '').trim());
+  if (!m) return '';
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return (d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3]) ? m[0] : '';
+}
+// Días que faltan para la fecha (negativo = ya pasó). null si no hay fecha.
+function diasParaFechaPago(txt) {
+  const f = fechaPagoValida(txt);
+  if (!f) return null;
+  const [y, m, d] = f.split('-').map(Number);
+  const hoy = new Date();
+  const hoy0 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  return Math.round((new Date(y, m - 1, d) - hoy0) / 86400000);
+}
+function textoFechaPago(txt) {
+  const f = fechaPagoValida(txt);
+  if (!f) return '';
+  const [y, m, d] = f.split('-').map(Number);
+  const meses = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+  return d + ' ' + meses[m - 1];
+}
+// Acepta 15/12/2026, 15/12/26, 15-12-2026, 15/12 (año actual) o 2026-12-15.
+function parseFechaTexto(t) {
+  t = (t || '').trim();
+  let y, m, d, r;
+  if ((r = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +r[1]; m = +r[2]; d = +r[3]; }
+  else if ((r = /^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2}|\d{4}))?$/.exec(t))) {
+    d = +r[1]; m = +r[2]; y = r[3] ? +r[3] : new Date().getFullYear();
+    if (y < 100) y += 2000;
+  } else return '';
+  return fechaPagoValida(y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0'));
+}
+function editarFechaPago(ventaId) {
+  const v = state.ventas.find(x => x.id === ventaId);
+  if (!v) return;
+  const actual = v.fechaPago ? v.fechaPago.split('-').reverse().join('/') : '';
+  const r = prompt('Fecha de pago de ' + (v.cliente || 'este cliente') + ' (día/mes/año, ej. 15/12/2026). Déjalo vacío para quitarla:', actual);
+  if (r === null) return;
+  if (!r.trim()) { delete v.fechaPago; }
+  else {
+    const f = parseFechaTexto(r);
+    if (!f) { alert('No entendí la fecha. Escríbela como día/mes/año, por ejemplo 15/12/2026.'); return; }
+    v.fechaPago = f;
+  }
+  // Para que vuelva a avisar con la fecha nueva.
+  try {
+    const n = cargarNotificados();
+    n.ids = n.ids.filter(i => i !== 'cobro:' + v.id);
+    guardarNotificados(n);
+  } catch (e) {}
+  guardarLocal();
+  render();
+  revisarYNotificar();
+}
 function editarClienteVenta(ventaId) {
   if (state.rol !== 'admin') return;
   const v = state.ventas.find(x => x.id === ventaId);
@@ -1614,9 +1671,17 @@ function renderPorCobrar() {
         <div class="cliente-info">
           <div class="nombre" style="font-size:13px">${esc(v.cliente || 'Sin nombre')} · ${esc(p ? p.nombre : 'Producto')}</div>
           <div class="cliente-notas">Pagado ${fmt(totalAbonado(v))} de ${fmt(v.total)}</div>
+          ${(() => {
+            const dd = diasParaFechaPago(v.fechaPago);
+            if (dd === null) return '<div class="cliente-notas">Sin fecha de pago</div>';
+            const txt = dd < 0 ? 'Vencido hace ' + Math.abs(dd) + ' día(s)' : dd === 0 ? 'Paga hoy' : 'Paga en ' + dd + ' día(s)';
+            const color = dd < 0 ? '#ef4444' : dd <= LIMITE_NOTIFICACION ? '#f59e0b' : '#94a3b8';
+            return '<div class="cliente-notas" style="color:' + color + '">📅 ' + textoFechaPago(v.fechaPago) + ' · ' + txt + '</div>';
+          })()}
         </div>
         <div class="monto mono" style="color:#f59e0b">${fmt(saldoVenta(v))}</div>
         ${state.rol === 'admin' ? `<button class="icon-btn" data-action="editarClienteVenta" data-vid="${v.id}" title="Editar cliente">✎</button>` : ''}
+        <button class="icon-btn" data-action="editarFechaPago" data-vid="${v.id}" title="Fecha de pago">📅</button>
         <button class="icon-btn" style="background:rgba(37,211,102,0.15); color:#25d366" data-action="abrirWhatsAppCobro" data-vid="${v.id}" title="${v.whatsapp ? 'Mandar recordatorio por WhatsApp' : 'Agregar WhatsApp'}">💬</button>
         <button class="icon-btn" style="background:rgba(16,185,129,0.12); color:#10b981" data-action="abrirModalAbono" data-vid="${v.id}" title="Registrar abono">💵</button>
       </div>`;
@@ -1626,12 +1691,12 @@ function renderPorCobrar() {
 
 function abrirModalVenta(productoId, tamano) {
   state.modalVenta = { productoId, tamano: tamano || null };
-  state.formVenta = { cantidad: '1', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
+  state.formVenta = { cantidad: '1', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', fechaPago: '', metodoPago: 'efectivo' };
   render();
 }
 function cerrarModalVenta() {
   state.modalVenta = null;
-  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
+  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', fechaPago: '', metodoPago: 'efectivo' };
   render();
 }
 function actualizarFormVenta(valor) {
@@ -1696,13 +1761,13 @@ function agregarAlCarrito(productoId, tamano) {
     if (anticipo < 0 || anticipo > calc.total) { alert('El anticipo no puede ser mayor al total.'); return; }
     const wa = normalizarWhatsApp(state.formVenta.whatsapp);
     if ((state.formVenta.whatsapp || '').trim() && !wa) { alert('El número de WhatsApp no parece válido. Escribe 10 dígitos (o con lada del país), o déjalo vacío.'); return; }
-    state.carrito.push({ productoId, tamano, cantidad: cant, aPagos: true, anticipo, cliente: (state.formVenta.cliente || '').trim(), whatsapp: wa });
+    state.carrito.push({ productoId, tamano, cantidad: cant, aPagos: true, anticipo, cliente: (state.formVenta.cliente || '').trim(), whatsapp: wa, fechaPago: fechaPagoValida(state.formVenta.fechaPago) });
   } else {
     const linea = state.carrito.find(i => !i.aPagos && i.productoId === productoId && (i.tamano || null) === (tamano || null));
     if (linea) linea.cantidad += cant; else state.carrito.push({ productoId, tamano: tamano || null, cantidad: cant });
   }
   state.modalVenta = null;
-  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', metodoPago: 'efectivo' };
+  state.formVenta = { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', fechaPago: '', metodoPago: 'efectivo' };
   render();
 }
 function calcularCarrito() {
@@ -1796,6 +1861,7 @@ function cobrarCarrito() {
       venta.aPagos = true;
       venta.cliente = it.cliente || cliente;
       if (it.whatsapp) venta.whatsapp = it.whatsapp;
+      if (it.fechaPago) venta.fechaPago = it.fechaPago;
       venta.abonos = (it.anticipo || 0) > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: it.anticipo, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.metodoPagoCarrito) }] : [];
     } else if (cliente) {
       venta.cliente = cliente;
@@ -1924,6 +1990,8 @@ function registrarVenta(productoId, tamano) {
     venta.aPagos = true;
     venta.cliente = (state.formVenta.cliente || '').trim();
     if (wa) venta.whatsapp = wa;
+    const fp = fechaPagoValida(state.formVenta.fechaPago);
+    if (fp) venta.fechaPago = fp;
     venta.abonos = anticipo > 0 ? [{ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto: anticipo, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.formVenta.metodoPago) }] : [];
   }
   state.ventas.push(venta);
@@ -3315,10 +3383,22 @@ function revisarYNotificar() {
     notif.ids.push(clave);
     huboNuevas = true;
   });
+  // Clientes con adeudo de perfume que tienen fecha de pago cercana.
+  ventasPorCobrar().forEach(v => {
+    const dd = diasParaFechaPago(v.fechaPago);
+    if (dd === null || dd > LIMITE_NOTIFICACION) return;
+    const clave = 'cobro:' + v.id;
+    if (notif.ids.includes(clave)) return;
+    const p = state.productos.find(pp => pp.id === v.productoId);
+    const cuando = dd < 0 ? 'Venció hace ' + Math.abs(dd) + ' día(s)' : dd === 0 ? 'Paga hoy' : 'Paga en ' + dd + ' día(s)';
+    dispararNotificacion(v.cliente || 'Cliente con adeudo', cuando + ' · debe ' + fmt(saldoVenta(v)) + (p ? ' de ' + p.nombre : ''));
+    notif.ids.push(clave);
+    huboNuevas = true;
+  });
   if (huboNuevas) guardarNotificados(notif);
 }
 
-async function activarNotificaciones() {
+async function activarNotificaciones(silencioso) {
   if (!('Notification' in window)) {
     alert('Este navegador no soporta notificaciones.');
     return;
@@ -3329,9 +3409,27 @@ async function activarNotificaciones() {
     await refrescarTokenPush();
     render();
   } else {
-    alert('No se activaron las notificaciones. Puedes intentarlo de nuevo cuando quieras desde este mismo botón.');
+    if (!silencioso) alert('No se activaron las notificaciones. Puedes intentarlo de nuevo cuando quieras desde este mismo botón.');
   }
 }
+
+// Pide el permiso de notificaciones solo, la primera vez que se toca algo ya
+// dentro de la app (los navegadores exigen un toque del usuario). Si se
+// rechaza o se ignora, no vuelve a molestar hasta pasados 3 días.
+function pedirPermisoNotificacionesSolo() {
+  if (!('Notification' in window) || Notification.permission !== 'default') {
+    document.removeEventListener('click', pedirPermisoNotificacionesSolo, true);
+    return;
+  }
+  if (!state.rol) return; // todavía en la pantalla de acceso
+  let ultimo = 0;
+  try { ultimo = parseInt(localStorage.getItem('notif-pedido-ts')) || 0; } catch (e) {}
+  document.removeEventListener('click', pedirPermisoNotificacionesSolo, true);
+  if (Date.now() - ultimo < 3 * 86400000) return;
+  try { localStorage.setItem('notif-pedido-ts', String(Date.now())); } catch (e) {}
+  activarNotificaciones(true);
+}
+document.addEventListener('click', pedirPermisoNotificacionesSolo, true);
 
 function claveHoyISO() {
   const d = new Date();
@@ -4080,6 +4178,10 @@ function renderModalVenta() {
       <div class="campo">
         <div class="campo-label"><label>WhatsApp del cliente</label><span class="hint">Opcional</span></div>
         <input class="input" type="tel" inputmode="tel" value="${esc(state.formVenta.whatsapp)}" placeholder="10 dígitos, ej. 9991234567" oninput="actualizarFormVentaCampo('whatsapp', this.value)" />
+      </div>
+      <div class="campo">
+        <div class="campo-label"><label>Fecha de pago</label><span class="hint">La app te avisa 3 días antes</span></div>
+        <input class="input" type="date" min="${claveHoyISO()}" value="${esc(state.formVenta.fechaPago)}" oninput="actualizarFormVentaCampo('fechaPago', this.value)" />
       </div>
       <div class="campo">
         <div class="campo-label"><label>Anticipo hoy ($)</label><span class="hint">Opcional</span></div>
@@ -5553,6 +5655,10 @@ function handleClick(e) {
     case 'abrirWhatsAppCobro':
       e.stopPropagation();
       abrirWhatsAppCobro(d.vid);
+      break;
+    case 'editarFechaPago':
+      e.stopPropagation();
+      editarFechaPago(d.vid);
       break;
     case 'editarClienteVenta':
       e.stopPropagation();
