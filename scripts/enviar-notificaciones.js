@@ -9,6 +9,10 @@
 //     el aviso se abre el chat de WhatsApp del cliente con el recordatorio.
 
 const NOMBRES_SERVICIOS = { internet: 'Internet', netflix: 'Netflix', spotify: 'Spotify', otros: 'Otros' };
+// Servicios que se usan en la app. Netflix, Spotify y Otros están ocultos en la
+// app (index.html: SERVICIOS_ACTIVOS), así que tampoco deben avisar. Si algún
+// día se vuelven a activar allá, agrégalos también aquí.
+const SERVICIOS_ACTIVOS = ['internet'];
 const LIMITE_DIAS = 5;          // servicios: avisar desde 5 días antes
 const LIMITE_DIAS_PERFUME = 3;  // adeudos de perfume: avisar desde 3 días antes
 
@@ -83,7 +87,7 @@ function calcularAvisos(datos, hoy) {
 
   // 1. Servicios
   const venc = [];
-  Object.entries(data).forEach(([sk, s]) => {
+  Object.entries(data).filter(([sk]) => SERVICIOS_ACTIVOS.includes(sk)).forEach(([sk, s]) => {
     (s.clientes || []).forEach((c) => {
       if (c.archivado) return; // ya canceló: no se le recuerda nada
       if (c.tipoPago !== 'mensual' || (!c.diaPago && !c.ultimoPago)) return;
