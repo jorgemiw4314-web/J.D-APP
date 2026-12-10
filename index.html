@@ -437,7 +437,7 @@ let state = {
   modalVenta: null,
   formVenta: { cantidad: '', modoPago: 'completo', anticipo: '', cliente: '', whatsapp: '', fechaPago: '', metodoPago: 'efectivo' },
   modalAbono: null,
-  formAbono: { monto: '', metodoPago: 'efectivo' },
+  formAbono: { monto: '', metodoPago: 'efectivo', proxFecha: '', proxModo: '' },
   scanner: null,
   modalVentasSemana: false,
   modalVentasMes: false,
@@ -1498,11 +1498,15 @@ function saldoVenta(v) { return v.aPagos ? Math.max(0, Math.round((v.total - tot
 function ventasPorCobrar() { return state.ventas.filter(v => v.aPagos && saldoVenta(v) > 0).sort((a, b) => a.fecha - b.fecha); }
 function abrirModalAbono(ventaId) {
   state.modalAbono = ventaId;
-  state.formAbono = { monto: '', metodoPago: 'efectivo' };
+  // Próxima fecha de pago propuesta: una semana después de la que le tocaba
+  // (con 3 días de tolerancia) o, si pagó muy tarde, una semana desde hoy.
+  const sug = sugerirProximoPago(state.ventas.find(vv => vv.id === ventaId));
+  state.formAbono = { monto: '', metodoPago: 'efectivo', proxFecha: sug.fecha, proxModo: sug.modo };
   render();
 }
 function cerrarModalAbono() { state.modalAbono = null; render(); }
 function actualizarFormAbono(valor) { state.formAbono.monto = valor; }
+function actualizarFechaAbono(valor) { state.formAbono.proxFecha = valor; }
 function registrarAbono() {
   const v = state.ventas.find(vv => vv.id === state.modalAbono);
   if (!v) return;
@@ -1512,8 +1516,21 @@ function registrarAbono() {
   if (monto > saldo) { alert('El abono no puede ser mayor al saldo pendiente (' + fmt(saldo) + ').'); return; }
   if (!Array.isArray(v.abonos)) v.abonos = [];
   v.abonos.push({ id: 'ab_'+Date.now()+'_'+Math.random().toString(36).slice(2,6), monto, fecha: Date.now(), por: state.rol, metodoPago: metodoNorm(state.formAbono.metodoPago) });
+  if (saldoVenta(v) > 0) {
+    // Queda saldo: la próxima fecha de pago es la que se ve en el formulario
+    // (por defecto, una semana después de hoy).
+    v.fechaPago = fechaPagoValida(state.formAbono.proxFecha) || fechaMasDias(7);
+    try {
+      const n = cargarNotificados();
+      n.ids = n.ids.filter(i => i !== 'cobro:' + v.id);
+      guardarNotificados(n);
+    } catch (e) {}
+  } else {
+    delete v.fechaPago; // ya liquidó: no hay próxima fecha
+  }
   guardarLocal();
   cerrarModalAbono();
+  revisarYNotificar();
 }
 function renderModalAbono() {
   if (!state.modalAbono) return '';
@@ -1540,6 +1557,11 @@ function renderModalAbono() {
       <div class="campo">
         <div class="campo-label"><label>Método de pago</label></div>
         ${selectorMetodoPago(state.formAbono.metodoPago, 'setMetodoPagoAbono')}
+      </div>
+      <div class="campo">
+        <div class="campo-label"><label>Próxima fecha de pago</label><span class="hint">${state.formAbono.proxModo === 'calendario' ? 'Sigue su calendario semanal' : 'Una semana desde hoy'}</span></div>
+        <input class="input" type="date" min="${claveHoyISO()}" value="${esc(state.formAbono.proxFecha)}" oninput="actualizarFechaAbono(this.value)" />
+        <div class="cliente-notas" style="margin-top:4px">${v.fechaPago ? 'Le tocaba: ' + textoFechaPago(v.fechaPago) + '. ' : ''}${state.formAbono.proxModo === 'hoy' ? 'Pasó de los ' + TOLERANCIA_PAGO_DIAS + ' días de tolerancia, por eso cuenta desde hoy. ' : ''}Se guarda solo si después de este abono queda saldo.</div>
       </div>
       <button class="guardar-btn" data-action="registrarAbono">✓ Registrar abono</button>
       ${abonos.length ? `<div style="margin-top:14px; font-size:12px; color:#94a3b8">
@@ -3431,6 +3453,29 @@ function pedirPermisoNotificacionesSolo() {
 }
 document.addEventListener('click', pedirPermisoNotificacionesSolo, true);
 
+// Fecha de hoy + N días, como AAAA-MM-DD (hora local).
+function fechaMasDias(n) {
+  const h = new Date();
+  const d = new Date(h.getFullYear(), h.getMonth(), h.getDate() + n);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+// Suma días a una fecha AAAA-MM-DD.
+function sumarDiasISO(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const f = new Date(y, m - 1, d + n);
+  return f.getFullYear() + '-' + String(f.getMonth() + 1).padStart(2, '0') + '-' + String(f.getDate()).padStart(2, '0');
+}
+// Días de tolerancia: si el cliente paga con hasta 3 días de retraso, su
+// calendario semanal se mantiene; si se pasa de eso, la semana se cuenta desde
+// el día que pagó.
+const TOLERANCIA_PAGO_DIAS = 3;
+function sugerirProximoPago(v) {
+  const base = fechaPagoValida(v && v.fechaPago);
+  if (!base) return { fecha: fechaMasDias(7), modo: 'nuevo' };
+  const dd = diasParaFechaPago(base); // negativo = ya pasó
+  if (dd >= -TOLERANCIA_PAGO_DIAS) return { fecha: sumarDiasISO(base, 7), modo: 'calendario' };
+  return { fecha: fechaMasDias(7), modo: 'hoy' };
+}
 function claveHoyISO() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
